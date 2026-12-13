@@ -25,8 +25,6 @@ Multi-agent AI system for **Cash-on-Delivery (COD)** e-commerce operations on **
 
 ## Environment Variables (Zero Hardcoded Secrets)
 
-Configure these variables in your runtime environment before starting the service:
-
 ```powershell
 $env:DB_URL = "jdbc:postgresql://localhost:5432/dropi_pulse_db"
 $env:DB_USER = "postgres"
@@ -42,6 +40,7 @@ Initialize PostgreSQL 18 schema:
 
 PowerShell
 psql -U postgres -h localhost -p 5432 -d dropi_pulse_db -f sql/01_init_schema.sql
+psql -U postgres -h localhost -p 5432 -d dropi_pulse_db -f sql/02_agent_interaction_logs.sql
 Run test suite:
 
 PowerShell
