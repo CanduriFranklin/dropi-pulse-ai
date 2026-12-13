@@ -1,6 +1,6 @@
 # DropiPulse AI — COD Campaign & Delivery Risk Auditor
 
-Multi-agent AI system for **Cash-on-Delivery (COD)** e-commerce operations on **Dropi**, built with **Kotlin**, **Spring Boot**, **Apache Kafka**, **Java 25 Virtual Threads**, **PostgreSQL 18**, **IBM watsonx (`ibm/granite-4-h-small`)**, and the **Dropi MCP Server** (`https://mcp.dropi.co/mcp`).
+Multi-agent AI system for **Cash-on-Delivery (COD)** e-commerce operations on **Dropi**, built with **Kotlin**, **Spring Boot**, **Apache Kafka**, **Java 25 Virtual Threads**, **PostgreSQL 18**, **IBM watsonx (`ibm/granite-4-h-small`)**, and the **Dropi MCP Server** (`[https://mcp.dropi.co/mcp](https://mcp.dropi.co/mcp)`).
 
 ---
 
@@ -25,7 +25,7 @@ Multi-agent AI system for **Cash-on-Delivery (COD)** e-commerce operations on **
 
 ## Environment Variables (Zero Hardcoded Secrets)
 
-```powershell
+powershell
 $env:DB_URL = "jdbc:postgresql://localhost:5432/dropi_pulse_db"
 $env:DB_USER = "postgres"
 $env:DB_PASSWORD = "<YOUR_POSTGRES_PASSWORD>"
@@ -35,25 +35,36 @@ $env:WATSONX_ENDPOINT = "[https://us-south.ml.cloud.ibm.com](https://us-south.ml
 $env:WATSONX_PROJECT_ID = "<YOUR_WATSONX_PROJECT_ID>"
 $env:WATSONX_MODEL_ID = "ibm/granite-4-h-small"
 $env:DROPI_MCP_TOKEN = "<OPTIONAL_DROPI_MCP_BEARER_TOKEN>"
-Database Schema & Local Execution
-Initialize PostgreSQL 18 schema:
 
-PowerShell
-psql -U postgres -h localhost -p 5432 -d dropi_pulse_db -f sql/01_init_schema.sql
-psql -U postgres -h localhost -p 5432 -d dropi_pulse_db -f sql/02_agent_interaction_logs.sql
-Run test suite:
 
-PowerShell
-gradle test
-Start the Spring Boot service:
+---
 
-PowerShell
-gradle bootRun
-REST API Endpoints
-MethodEndpointDescription
-GET/api/v1/hackathon/mcp-toolsLists allowed read-only Dropi MCP tools
-POST/api/v1/hackathon/audit-demoSynchronous parallel batch COD audit
-POST/api/v1/hackathon/kafka-audit-demoPublishes COD audit events to Kafka (Agent 1)
-GET/api/v1/hackathon/verdicts?limit=10Retrieves persisted audit verdicts from PostgreSQL 18
-POST/api/v1/hackathon/enrich-recent?limit=5Enriches recent verdicts with ibm/granite-4-h-small (Agent 2)
-POST/api/v1/hackathon/chat-advisorAnswers strategic COD portfolio questions (Agent 3)
+## Database Schema & Local Execution
+
+1. **Initialize PostgreSQL 18 schema:**
+   powershell
+   psql -U postgres -h localhost -p 5432 -d dropi_pulse_db -f sql/02_agent_interaction_logs.sql
+   
+
+2. **Run test suite:**
+   powershell
+   gradle test
+   
+
+3. **Start the Spring Boot service:**
+   powershell
+   gradle bootRun
+   
+
+---
+
+## REST API Endpoints
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/hackathon/mcp-tools` | Lists allowed read-only Dropi MCP tools |
+| `POST` | `/api/v1/hackathon/audit-demo` | Synchronous parallel batch COD audit |
+| `POST` | `/api/v1/hackathon/kafka-audit-demo` | Publishes COD audit events to Kafka (`Agent 1`) |
+| `GET` | `/api/v1/hackathon/verdicts?limit=10` | Retrieves persisted audit verdicts from PostgreSQL 18 |
+| `POST` | `/api/v1/hackathon/enrich-recent?limit=5` | Enriches recent verdicts with `ibm/granite-4-h-small` (`Agent 2`) |
+| `POST` | `/api/v1/hackathon/chat-advisor` | Answers strategic COD portfolio questions (`Agent 3`) |
