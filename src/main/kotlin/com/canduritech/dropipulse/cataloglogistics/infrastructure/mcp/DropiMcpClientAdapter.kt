@@ -8,7 +8,10 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @Component
 class DropiMcpClientAdapter : DropiMcpGatewayPort {
@@ -18,18 +21,20 @@ class DropiMcpClientAdapter : DropiMcpGatewayPort {
         .connectTimeout(Duration.ofSeconds(10))
         .build()
     private val objectMapper = ObjectMapper()
+    private val cachedSessionId = AtomicReference<String?>(null)
+    private val rpcIdCounter = AtomicInteger(10)
 
-    // Solo herramientas de lectura permitidas (Numeral 14.f: prohibido crear órdenes de prueba o mutaciones sin confirmación)
     private val readOnlyAllowedTools = setOf(
-        "search_products",
-        "get_product_details",
-        "check_inventory",
-        "calculate_shipping",
-        "get_order_status",
+        "get_customer_fingerprint_profile",
+        "get_order",
+        "list_carriers",
+        "list_categories",
+        "list_departments",
         "list_orders",
-        "get_cities",
-        "get_carriers",
-        "get_wallet_balance"
+        "list_products",
+        "list_statuses",
+        "quote_shipping",
+        "search_cities"
     )
 
     private val blockedMutationTools = setOf(
@@ -39,25 +44,26 @@ class DropiMcpClientAdapter : DropiMcpGatewayPort {
         "delete_order"
     )
 
+    private sealed class RpcOutcome {
+        data class Ok(val node: JsonNode) : RpcOutcome()
+        data class Diagnostic(val code: String) : RpcOutcome()
+    }
+
     override fun listTools(oauthToken: String?): List<String> {
         if (oauthToken.isNullOrBlank()) {
             return readOnlyAllowedTools.toList()
         }
-        return try {
-            val responseNode = executeStreamableRpc(
-                oauthToken = oauthToken,
-                method = "tools/list",
-                params = emptyMap()
-            )
-            val toolsNode = responseNode?.path("result")?.path("tools")
-            if (toolsNode != null && toolsNode.isArray && toolsNode.size() > 0) {
-                toolsNode.map { it.path("name").asText() }
-                    .filter { it.isNotBlank() && it !in blockedMutationTools }
-            } else {
-                readOnlyAllowedTools.toList()
+        return when (val outcome = executeStreamableRpc(oauthToken, "tools/list", emptyMap())) {
+            is RpcOutcome.Ok -> {
+                val toolsNode = outcome.node.path("result").path("tools")
+                if (toolsNode.isArray && toolsNode.size() > 0) {
+                    toolsNode.map { it.path("name").asText() }
+                        .filter { it.isNotBlank() && it !in blockedMutationTools }
+                } else {
+                    readOnlyAllowedTools.toList()
+                }
             }
-        } catch (_: Exception) {
-            readOnlyAllowedTools.toList()
+            is RpcOutcome.Diagnostic -> readOnlyAllowedTools.toList()
         }
     }
 
@@ -70,44 +76,56 @@ class DropiMcpClientAdapter : DropiMcpGatewayPort {
             return "MCP_SIMULATED_NO_TOKEN[tool=$normalizedTool, args=$arguments]"
         }
         return try {
-            val responseNode = executeStreamableRpc(
+            when (val outcome = executeStreamableRpc(
                 oauthToken = oauthToken,
                 method = "tools/call",
                 params = mapOf("name" to normalizedTool, "arguments" to arguments)
-            )
-            if (responseNode == null) {
-                return "MCP_FALLBACK_NO_RESPONSE[tool=$normalizedTool, args=$arguments]"
-            }
-            val contentNode = responseNode.path("result").path("content")
-            if (contentNode.isArray && contentNode.size() > 0) {
-                val rawText = contentNode.joinToString(" | ") { it.path("text").asText(it.toString()) }
-                    .replace(Regex("""\s+"""), " ")
-                    .trim()
-                    .take(280)
-                "MCP_LIVE[tool=$normalizedTool]: $rawText"
-            } else {
-                val errMsg = responseNode.path("error").path("message").asText("").trim()
-                if (errMsg.isNotBlank()) {
-                    "MCP_RPC_NOTE[tool=$normalizedTool, note=$errMsg]"
-                } else {
-                    "MCP_LIVE_EMPTY[tool=$normalizedTool, args=$arguments]"
+            )) {
+                is RpcOutcome.Diagnostic -> "MCP_FALLBACK_${outcome.code}[tool=$normalizedTool, args=$arguments]"
+                is RpcOutcome.Ok -> {
+                    val contentNode = outcome.node.path("result").path("content")
+                    if (contentNode.isArray && contentNode.size() > 0) {
+                        val rawText = contentNode.joinToString(" | ") { item ->
+                            val txt = item.path("text").asText("")
+                            if (txt.isNotBlank()) txt else item.toString()
+                        }
+                            .replace(Regex("""\s+"""), " ")
+                            .trim()
+                            .take(280)
+                        if (rawText.isBlank()) {
+                            "MCP_LIVE_EMPTY[tool=$normalizedTool, args=$arguments]"
+                        } else {
+                            "MCP_LIVE[tool=$normalizedTool]: $rawText"
+                        }
+                    } else {
+                        val errMsg = outcome.node.path("error").path("message").asText("").trim()
+                        if (errMsg.isNotBlank()) {
+                            "MCP_RPC_NOTE[tool=$normalizedTool, note=$errMsg]"
+                        } else {
+                            "MCP_LIVE_EMPTY[tool=$normalizedTool, args=$arguments]"
+                        }
+                    }
                 }
             }
+        } catch (_: HttpTimeoutException) {
+            "MCP_TIMEOUT[tool=$normalizedTool, args=$arguments]"
         } catch (ex: Exception) {
             val detail = ex.message?.take(80) ?: ex.javaClass.simpleName
             "MCP_TRANSPORT_FALLBACK[tool=$normalizedTool, detail=$detail]"
         }
     }
 
-    private fun executeStreamableRpc(
-        oauthToken: String,
-        method: String,
-        params: Map<String, Any>
-    ): JsonNode? {
+    private fun ensureSession(oauthToken: String, forceRefresh: Boolean): String? {
+        if (!forceRefresh) {
+            cachedSessionId.get()?.takeIf { it.isNotBlank() }?.let { return it }
+        } else {
+            cachedSessionId.set(null)
+        }
+
         val initPayload = objectMapper.writeValueAsString(
             mapOf(
                 "jsonrpc" to "2.0",
-                "id" to 1,
+                "id" to rpcIdCounter.incrementAndGet(),
                 "method" to "initialize",
                 "params" to mapOf(
                     "protocolVersion" to "2025-11-25",
@@ -119,7 +137,7 @@ class DropiMcpClientAdapter : DropiMcpGatewayPort {
 
         val initReq = HttpRequest.newBuilder()
             .uri(URI.create(dropiMcpUrl))
-            .timeout(Duration.ofSeconds(8))
+            .timeout(Duration.ofSeconds(10))
             .header("Authorization", "Bearer $oauthToken")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
@@ -130,15 +148,15 @@ class DropiMcpClientAdapter : DropiMcpGatewayPort {
         if (initRes.statusCode() !in 200..299) {
             return null
         }
-        val sessionId = initRes.headers().firstValue("mcp-session-id").orElse(null)
+        val sessionId = initRes.headers().firstValue("mcp-session-id").orElse("").trim()
 
         val notifBuilder = HttpRequest.newBuilder()
             .uri(URI.create(dropiMcpUrl))
-            .timeout(Duration.ofSeconds(8))
+            .timeout(Duration.ofSeconds(10))
             .header("Authorization", "Bearer $oauthToken")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
-        if (!sessionId.isNullOrBlank()) {
+        if (sessionId.isNotBlank()) {
             notifBuilder.header("mcp-session-id", sessionId)
         }
         val notifPayload = """{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"""
@@ -147,40 +165,86 @@ class DropiMcpClientAdapter : DropiMcpGatewayPort {
             HttpResponse.BodyHandlers.ofString()
         )
 
+        if (sessionId.isNotBlank()) {
+            cachedSessionId.set(sessionId)
+            return sessionId
+        }
+        return ""
+    }
+
+    private fun executeStreamableRpc(
+        oauthToken: String,
+        method: String,
+        params: Map<String, Any>
+    ): RpcOutcome {
+        var sessionId = ensureSession(oauthToken, forceRefresh = false)
+            ?: return RpcOutcome.Diagnostic("INIT_FAILED")
+
+        var rpcRes = sendRpcRequest(oauthToken, sessionId, method, params)
+        if (rpcRes.statusCode() == 400 || rpcRes.statusCode() == 401 || rpcRes.statusCode() == 404) {
+            sessionId = ensureSession(oauthToken, forceRefresh = true)
+                ?: return RpcOutcome.Diagnostic("HTTP_${rpcRes.statusCode()}_REINIT_FAILED")
+            rpcRes = sendRpcRequest(oauthToken, sessionId, method, params)
+        }
+
+        if (rpcRes.statusCode() !in 200..299) {
+            return RpcOutcome.Diagnostic("HTTP_${rpcRes.statusCode()}")
+        }
+
+        val parsed = extractJsonNode(rpcRes.body())
+            ?: return RpcOutcome.Diagnostic("NON_JSON_RESPONSE")
+        return RpcOutcome.Ok(parsed)
+    }
+
+    private fun sendRpcRequest(
+        oauthToken: String,
+        sessionId: String,
+        method: String,
+        params: Map<String, Any>
+    ): HttpResponse<String> {
         val rpcPayload = objectMapper.writeValueAsString(
             mapOf(
                 "jsonrpc" to "2.0",
-                "id" to 2,
+                "id" to rpcIdCounter.incrementAndGet(),
                 "method" to method,
                 "params" to params
             )
         )
         val rpcBuilder = HttpRequest.newBuilder()
             .uri(URI.create(dropiMcpUrl))
-            .timeout(Duration.ofSeconds(8))
+            .timeout(Duration.ofSeconds(10))
             .header("Authorization", "Bearer $oauthToken")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
-        if (!sessionId.isNullOrBlank()) {
+        if (sessionId.isNotBlank()) {
             rpcBuilder.header("mcp-session-id", sessionId)
         }
+        return httpClient.send(
+            rpcBuilder.POST(HttpRequest.BodyPublishers.ofString(rpcPayload)).build(),
+            HttpResponse.BodyHandlers.ofString()
+        )
+    }
 
-        val rpcRes = httpClient.send(rpcBuilder.POST(HttpRequest.BodyPublishers.ofString(rpcPayload)).build(), HttpResponse.BodyHandlers.ofString())
-        if (rpcRes.statusCode() !in 200..299) {
-            return null
+    private fun extractJsonNode(rawBody: String): JsonNode? {
+        val trimmed = rawBody.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("{")) {
+            return runCatching { objectMapper.readTree(trimmed) }.getOrNull()
         }
-
-        val rawBody = rpcRes.body().trim()
-        val jsonCandidate = rawBody.lines()
+        val dataPayloads = trimmed.lines()
             .map { it.trim() }
-            .lastOrNull { it.startsWith("data:") && it.removePrefix("data:").trim().startsWith("{") }
-            ?.removePrefix("data:")
-            ?.trim()
-            ?: rawBody
+            .filter { it.startsWith("data:") }
+            .map { it.removePrefix("data:").trim() }
+            .filter { it.startsWith("{") }
+            .reversed()
 
-        if (!jsonCandidate.startsWith("{")) {
-            return null
+        for (candidate in dataPayloads) {
+            val node = runCatching { objectMapper.readTree(candidate) }.getOrNull() ?: continue
+            if (node.has("result") || node.has("error")) {
+                return node
+            }
         }
-        return objectMapper.readTree(jsonCandidate)
+        return dataPayloads.firstOrNull()?.let { runCatching { objectMapper.readTree(it) }.getOrNull() }
     }
 }
+

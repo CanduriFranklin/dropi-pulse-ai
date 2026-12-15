@@ -32,8 +32,8 @@ class DropiMcpComplianceAndEnricherTest {
     fun `quotes catalog and shipping context transparently when token is absent`() {
         val enricher = DropiContextEnricherService(DropiMcpClientAdapter())
         val trace = enricher.quoteLogisticsContext(null, "Valencia", "Audifonos ANC")
-        assertTrue(trace.contains("MCP_SIMULATED_NO_TOKEN[tool=search_products"))
-        assertTrue(trace.contains("MCP_SIMULATED_NO_TOKEN[tool=calculate_shipping"))
+        assertTrue(trace.contains("MCP_SIMULATED_NO_TOKEN[tool=list_products"))
+        assertTrue(trace.contains("MCP_SIMULATED_NO_TOKEN[tool=search_cities"))
     }
 
     @Test
@@ -74,3 +74,4 @@ class DropiMcpComplianceAndEnricherTest {
         assertEquals("0.990", result.confidenceScore.toPlainString())
     }
 }
+

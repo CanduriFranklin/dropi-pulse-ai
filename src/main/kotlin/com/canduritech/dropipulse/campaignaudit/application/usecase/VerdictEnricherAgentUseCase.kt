@@ -29,6 +29,7 @@ class VerdictEnricherAgentUseCase(
         val dedupKey = "enrich:${event.eventId}"
         val marginVal = event.netMargin.scaled()
         val deliveryRate = event.buyerDeliveryRate.coerceIn(0.0, 1.0)
+        val deliveryRatePct = (deliveryRate * 100).toInt()
 
         val coherentWithRisk = when (event.riskLevel.name) {
             "LOW" -> marginVal >= BigDecimal("5.00") && deliveryRate >= 0.80
@@ -51,16 +52,16 @@ class VerdictEnricherAgentUseCase(
             append(if (coherentWithRisk) "OK" else "REVISAR")
             append("; dictamen_ia=")
             append(if (rationaleNonEmpty) "PRESENTE" else "RESPALDO")
-            append("; entrega=${(deliveryRate * 100).toInt()}%")
+            append("; entrega=$deliveryRatePct%")
         }
 
         val requestSummary =
             "Enrich order=${event.orderId.value} campaign=${event.campaignId.value} " +
-            "city=${event.destinationCity.value} margin=$${marginVal.toPlainString()} USD " +
-            "delivery=${deliveryRate} risk=${event.riskLevel.name} action=${event.recommendedAction}"
+            "city=${event.destinationCity.value} netMarginUSD=$${marginVal.toPlainString()} " +
+            "deliveryRatePct=${deliveryRatePct}% risk=${event.riskLevel.name} action=${event.recommendedAction}"
 
         val rawNotes = aiReasoning.generateAuditRationale(
-            "Enriquece en 1 o 2 oraciones completas y cerradas en español el veredicto COD y su impacto de caja en dólares ($): $requestSummary"
+            "Enriquece en 1 o 2 oraciones completas y cerradas en español el veredicto COD y su impacto de caja en dólares ($), aclarando que deliveryRatePct es porcentaje de entrega y no dinero: $requestSummary"
         ).replace("€", "$").trim()
 
         val aiNotes = closeAtSentenceBoundary(rawNotes, maxChars = 420)
